@@ -1,4 +1,5 @@
-# School Staff Save Family Fund - Management Software (Streamlit Edition v3.3)
+# School Staff Save Family Fund - Management Software (Streamlit Edition v3.4)
+import hmac
 import sqlite3
 from datetime import date, datetime
 import pandas as pd
@@ -12,6 +13,15 @@ st.set_page_config(
 
 DB_NAME = "staff_family_fund.db"
 DAYS_PER_MONTH = 30.44
+
+
+def get_admin_password() -> str:
+    try:
+        if "admin_password" in st.secrets:
+            return str(st.secrets["admin_password"])
+    except Exception:
+        pass
+    return "khss_admin_2026"
 
 
 def get_db():
@@ -150,23 +160,10 @@ def calculate_loan_schedule_and_interest(
     total_interest_repaid = 0.0
     total_recovered = 0.0
 
-    # Sort repayments chronologically so earlier payments compound properly
     sorted_repayments = sorted(
         repayments,
         key=lambda r: (parse_iso_date(r["recovery_date"]), r.get("id", 0)),
     )
-
-    def compound_through(target_date: date):
-        nonlocal accrued_interest
-        if target_date <= start_date:
-            return 0.0
-        days = (target_date - start_date).days
-        months = days / DAYS_PER_MONTH
-        current_total = principal_bal + accrued_interest
-        compounded_total = current_total * ((1.0 + rate) ** months)
-        added_interest = max(0.0, compounded_total - current_total)
-        accrued_interest += added_interest
-        return months
 
     current_cursor_date = start_date
     total_months_elapsed = 0.0
@@ -176,12 +173,10 @@ def calculate_loan_schedule_and_interest(
         rep_date = parse_iso_date(rep["recovery_date"])
         rep_amount = max(0.0, float(rep["amount_recovered"]))
 
-        # If a repayment was dated before disbursement, clamp to disbursement date
         effective_rep_date = max(rep_date, start_date)
         if effective_rep_date > eval_date:
             continue
 
-        # Advance compounding from current_cursor_date to effective_rep_date
         if effective_rep_date > current_cursor_date:
             days = (effective_rep_date - current_cursor_date).days
             months = days / DAYS_PER_MONTH
@@ -192,7 +187,6 @@ def calculate_loan_schedule_and_interest(
             accrued_interest += interval_interest
             current_cursor_date = effective_rep_date
 
-        # Apply repayment: interest first, then principal
         interest_paid = min(accrued_interest, rep_amount)
         accrued_interest = max(0.0, accrued_interest - interest_paid)
 
@@ -214,7 +208,6 @@ def calculate_loan_schedule_and_interest(
             "remaining_principal_after": round(principal_bal, 2),
         })
 
-    # Final compounding from last event date up to eval_date (today)
     if eval_date > current_cursor_date:
         days = (eval_date - current_cursor_date).days
         months = days / DAYS_PER_MONTH
@@ -224,7 +217,6 @@ def calculate_loan_schedule_and_interest(
         final_interest = max(0.0, compounded_total - current_total)
         accrued_interest += final_interest
     else:
-        # Ensure total_months_elapsed reflects full span if no repayments occurred
         if not sorted_repayments and eval_date > start_date:
             total_months_elapsed = (eval_date - start_date).days / DAYS_PER_MONTH
 
@@ -294,7 +286,6 @@ def recover_loan(loan_id, amount_recovered, recovery_date, note):
             as_of_date=parse_iso_date(recovery_date),
         )
 
-        # Close loan once remaining principal and accrued interest are settled
         if calc["remaining_principal"] <= 0.01 and calc["calculated_interest"] <= 0.01:
             cursor.execute("UPDATE loans SET status = 'CLOSED' WHERE id = ?", (loan_id,))
 
@@ -518,8 +509,10 @@ def render_member_details(member):
             st.info("No recovery transactions recorded.")
 
 
-# Initialize database once on load
+# Initialize database and session state once on load
 init_db()
+if "is_admin" not in st.session_state:
+    st.session_state["is_admin"] = False
 
 # Header
 st.title("🏫 KHSS Teachers' Fund System (2-Year Scheme)")
@@ -541,57 +534,81 @@ c5.metric("Compounded Interest", f"Rs. {stats['total_accrued_interest']:,.2f}")
 
 st.divider()
 
-# Action Forms Row
-f1, f2, f3 = st.columns(3)
+# Password-Protected Admin Action Forms
+if not st.session_state["is_admin"]:
+    with st.expander("🔒 Admin Authorization Required to Record Deposits, Loans & Recoveries", expanded=False):
+        with st.form("admin_login_form", clear_on_submit=True):
+            entered_pwd = st.text_input("Enter Admin Password", type="password")
+            unlock_clicked = st.form_submit_button("Unlock Admin Controls", type="primary")
+            if unlock_clicked:
+                expected_pwd = get_admin_password()
+                if hmac.compare_digest(entered_pwd, expected_pwd):
+                    st.session_state["is_admin"] = True
+                    st.success("Admin access unlocked.")
+                    st.rerun()
+                else:
+                    st.error("Incorrect password.")
+else:
+    top_bar_left, top_bar_right = st.columns([6, 1])
+    with top_bar_left:
+        st.success("🔓 Admin Mode Active — Transaction forms unlocked.")
+    with top_bar_right:
+        if st.button("🔒 Lock", use_container_width=True):
+            st.session_state["is_admin"] = False
+            st.rerun()
+
+    f1, f2, f3 = st.columns(3)
+    member_options = {f"{m['member_code']} - {m['name']}": m["id"] for m in members}
+
+    with f1:
+        st.subheader("📥 Record Deposit")
+        with st.form("deposit_form", clear_on_submit=True):
+            dep_member_label = st.selectbox("Member", list(member_options.keys()), key="dep_mem")
+            dep_amount = st.number_input("Amount (Rs.)", min_value=100.00, step=100.0, format="%.2f")
+            dep_date = st.date_input("Deposit Date", value=today_val)
+            dep_note = st.text_input("Note", placeholder="e.g., Monthly Contribution")
+            if st.form_submit_button("Save Deposit", type="primary", use_container_width=True):
+                add_deposit(member_options[dep_member_label], dep_amount, dep_date, dep_note)
+                st.success("Deposit recorded.")
+                st.rerun()
+
+    with f2:
+        st.subheader("💸 Disburse Loan")
+        with st.form("loan_form", clear_on_submit=True):
+            loan_member_label = st.selectbox("Borrower", list(member_options.keys()), key="loan_mem")
+            loan_amount = st.number_input("Exact Loan Amount (Rs.)", min_value=100.00, step=100.0, format="%.2f")
+            loan_date = st.date_input("Disbursement Date", value=today_val)
+            if st.form_submit_button("Issue Loan", use_container_width=True):
+                add_loan(member_options[loan_member_label], loan_amount, loan_date)
+                st.success("Loan issued.")
+                st.rerun()
+
+    with f3:
+        st.subheader("💰 Recover / Repay Loan")
+        loan_options = {
+            (
+                f"#L-{l['id']} - {l['member_name']} "
+                f"(Payable: Rs. {l['total_payable']:.2f} | Prin: Rs. {l['remaining_principal']:.2f})"
+            ): l["id"]
+            for l in active_loans_list
+        }
+        with st.form("recovery_form", clear_on_submit=True):
+            if loan_options:
+                selected_loan_label = st.selectbox("Active Loan", list(loan_options.keys()))
+                rec_amount = st.number_input("Recovery Amount (Rs.)", min_value=100.00, step=100.0, format="%.2f")
+                rec_date = st.date_input("Recovery Date", value=today_val)
+                rec_note = st.text_input("Note", placeholder="e.g., Partial Principal + Interest")
+                submitted_rec = st.form_submit_button("Record Recovery", use_container_width=True)
+            else:
+                st.info("No active loans available for recovery.")
+                submitted_rec = st.form_submit_button("Record Recovery", disabled=True, use_container_width=True)
+
+            if submitted_rec and loan_options:
+                recover_loan(loan_options[selected_loan_label], rec_amount, rec_date, rec_note)
+                st.success("Loan recovery recorded.")
+                st.rerun()
+
 member_options = {f"{m['member_code']} - {m['name']}": m["id"] for m in members}
-
-with f1:
-    st.subheader("📥 Record Deposit")
-    with st.form("deposit_form", clear_on_submit=True):
-        dep_member_label = st.selectbox("Member", list(member_options.keys()), key="dep_mem")
-        dep_amount = st.number_input("Amount (Rs.)", min_value=0.01, step=10.0, format="%.2f")
-        dep_date = st.date_input("Deposit Date", value=today_val)
-        dep_note = st.text_input("Note", placeholder="e.g., Monthly Contribution")
-        if st.form_submit_button("Save Deposit", type="primary", use_container_width=True):
-            add_deposit(member_options[dep_member_label], dep_amount, dep_date, dep_note)
-            st.success("Deposit recorded.")
-            st.rerun()
-
-with f2:
-    st.subheader("💸 Disburse Loan")
-    with st.form("loan_form", clear_on_submit=True):
-        loan_member_label = st.selectbox("Borrower", list(member_options.keys()), key="loan_mem")
-        loan_amount = st.number_input("Exact Loan Amount (Rs.)", min_value=1.0, step=100.0, format="%.2f")
-        loan_date = st.date_input("Disbursement Date", value=today_val)
-        if st.form_submit_button("Issue Loan", use_container_width=True):
-            add_loan(member_options[loan_member_label], loan_amount, loan_date)
-            st.success("Loan issued.")
-            st.rerun()
-
-with f3:
-    st.subheader("💰 Recover / Repay Loan")
-    loan_options = {
-        (
-            f"#L-{l['id']} - {l['member_name']} "
-            f"(Payable: Rs. {l['total_payable']:.2f} | Prin: Rs. {l['remaining_principal']:.2f})"
-        ): l["id"]
-        for l in active_loans_list
-    }
-    with st.form("recovery_form", clear_on_submit=True):
-        if loan_options:
-            selected_loan_label = st.selectbox("Active Loan", list(loan_options.keys()))
-            rec_amount = st.number_input("Recovery Amount (Rs.)", min_value=0.01, step=50.0, format="%.2f")
-            rec_date = st.date_input("Recovery Date", value=today_val)
-            rec_note = st.text_input("Note", placeholder="e.g., Partial Principal + Interest")
-            submitted_rec = st.form_submit_button("Record Recovery", use_container_width=True)
-        else:
-            st.info("No active loans available for recovery.")
-            submitted_rec = st.form_submit_button("Record Recovery", disabled=True, use_container_width=True)
-
-        if submitted_rec and loan_options:
-            recover_loan(loan_options[selected_loan_label], rec_amount, rec_date, rec_note)
-            st.success("Loan recovery recorded.")
-            st.rerun()
 
 st.divider()
 
