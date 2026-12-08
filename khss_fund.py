@@ -292,6 +292,18 @@ def recover_loan(loan_id, amount_recovered, recovery_date, note):
     conn.commit()
     conn.close()
 
+def reset_all_transactions():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM loan_repayments")
+    cursor.execute("DELETE FROM loans")
+    cursor.execute("DELETE FROM deposits")
+    # Reset auto-increment IDs back to 1 so Loan #L-1 starts fresh
+    cursor.execute(
+        "DELETE FROM sqlite_sequence WHERE name IN ('deposits', 'loans', 'loan_repayments')"
+    )
+    conn.commit()
+    conn.close()
 
 def load_dashboard_data():
     conn = get_db()
@@ -607,6 +619,17 @@ else:
                 recover_loan(loan_options[selected_loan_label], rec_amount, rec_date, rec_note)
                 st.success("Loan recovery recorded.")
                 st.rerun()
+
+    with st.expander("⚠️ Danger Zone: Reset All Funds, Loans & Recoveries to Zero", expanded=False):
+        st.warning(
+            "This will permanently delete ALL deposits, active/closed loans, and loan recoveries. "
+            "The 26 staff members list will remain untouched."
+        )
+        confirm_reset = st.checkbox("I understand this will erase all financial records to 0.00")
+        if st.button("🗑️ Reset All Data to Zero", type="secondary", disabled=not confirm_reset):
+            reset_all_transactions()
+            st.success("All deposits, loans, and recoveries have been reset to zero.")
+            st.rerun()
 
 member_options = {f"{m['member_code']} - {m['name']}": m["id"] for m in members}
 
