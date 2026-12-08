@@ -1,4 +1,4 @@
-# School Staff Save Family Fund - Management Software (Streamlit Edition v3.4)
+# School Staff Fund - Management Software (Streamlit Edition v3.4)
 import hmac
 import sqlite3
 from datetime import date, datetime
