@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="KHSS Staff Save Family Fund",
+    page_title="KHSS Staff Fund",
     page_icon="🏫",
     layout="wide",
 )
